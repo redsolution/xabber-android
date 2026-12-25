@@ -15,6 +15,8 @@
 package com.xabber.android.data.extension.avatar;
 
 import android.annotation.SuppressLint;
+import android.util.LruCache;
+import android.widget.ImageView;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -65,7 +67,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 
 /**
@@ -73,14 +78,6 @@ import java.util.Map;
  * hashes from database and binary values from file system. Caches user's hashes
  * and avatar's values in memory. Handles changes in user's hashes. Requests
  * information from server when avatar for given hash don't exists locally.
- * <p/>
- * <p/>
- * This class is thread safe. All operation modification made from synchronized
- * blocks.
- * <p/>
- * <p/>
- * All requests to database / file system made in background thread or on
- * application load.
  *
  * @author alexander.ivanov
  */
@@ -105,30 +102,27 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
      * {@link #EMPTY_HASH} is used to store <code>null</code> values.
      */
     private final Map<Jid, String> hashes;
-    /**
-     * Map with bitmaps for specified hashes.
-     * <p/>
-     * {@link #EMPTY_BITMAP} is used to store <code>null</code> values.
-     */
-    private final Map<String, Bitmap> bitmaps;
-    /**
-     * Map with drawable used in contact list only for specified uses.
-     */
-    private final Map<Jid, Drawable> contactListDrawables;
-    private final Map<Jid, Drawable> contactListDefaultDrawables;
-    private final Map<String, Drawable> groupchatMemberDrawables;
-    private final Map<String, Drawable> groupchatMemberDefaultDrawables;
+    private final LruCache<String, Bitmap> bitmaps = new LruCache<String, Bitmap>(
+            (int) Math.min(16 * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)) {
+        @Override protected int sizeOf(String key, Bitmap bitmap) {
+            // Charge a minimum for negative entries as well.
+            return Math.max(4096, android.os.Build.VERSION.SDK_INT >= 19
+                    ? bitmap.getAllocationByteCount() : bitmap.getByteCount());
+        }
+    };
+    private final Map<String, List<WeakReference<LayerDrawable>>> targets = new HashMap<>();
+    private static final class Load {
+        Runnable missing;
+    }
+
+    private final Map<String, Load> pending = new HashMap<>();
+    private boolean refreshScheduled;
 
     private AvatarManager() {
         this.application = Application.getInstance();
 
-        XEPHashes = new HashMap<>();
-        hashes = new HashMap<>();
-        bitmaps = new HashMap<>();
-        contactListDrawables = new HashMap<>();
-        contactListDefaultDrawables = new HashMap<>();
-        groupchatMemberDrawables = new HashMap<>();
-        groupchatMemberDefaultDrawables = new HashMap<>();
+        XEPHashes = new ConcurrentHashMap<>();
+        hashes = new ConcurrentHashMap<>();
     }
 
     public static AvatarManager getInstance() {
@@ -159,49 +153,16 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
         BitmapFactory.Options sizeOptions = new BitmapFactory.Options();
         sizeOptions.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(value, 0, value.length, sizeOptions);
-
-        // Calculate factor to down scale image
-        int scale = 1;
-        int width_tmp = sizeOptions.outWidth;
-        int height_tmp = sizeOptions.outHeight;
-        while (width_tmp / 2 >= MAX_SIZE && height_tmp / 2 >= MAX_SIZE) {
-            scale *= 2;
-            width_tmp /= 2;
-            height_tmp /= 2;
-        }
-
-        // Load image
-        BitmapFactory.Options resultOptions = new BitmapFactory.Options();
-        resultOptions.inSampleSize = scale;
-        return BitmapFactory.decodeByteArray(value, 0, value.length, resultOptions);
-    }
-
-    private static Bitmap makeXEPBitmap(byte[] value) {
-        //int MAX_SIZE = 512;
-
-        if (value == null) {
-            return null;
-        }
-
-        // Load only size values
-        BitmapFactory.Options sizeOptions = new BitmapFactory.Options();
-        sizeOptions.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(value, 0, value.length, sizeOptions);
-
-        // Calculate factor to down scale image
-        int scale = 1;
-        int width_tmp = sizeOptions.outWidth;
-        int height_tmp = sizeOptions.outHeight;
-        while (width_tmp / 2 >= MAX_SIZE && height_tmp / 2 >= MAX_SIZE) {
-            scale *= 2;
-            width_tmp /= 2;
-            height_tmp /= 2;
-        }
-
-        // Load image
-        BitmapFactory.Options resultOptions = new BitmapFactory.Options();
-        resultOptions.inSampleSize = scale;
-        return BitmapFactory.decodeByteArray(value, 0, value.length, resultOptions);
+        int longest = Math.max(sizeOptions.outWidth, sizeOptions.outHeight);
+        if (longest <= 0) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = Math.max(1, Integer.highestOneBit(longest / MAX_SIZE));
+        Bitmap bitmap = BitmapFactory.decodeByteArray(value, 0, value.length, options);
+        if (bitmap == null) return null;
+        float scale = (float) MAX_SIZE / Math.max(bitmap.getWidth(), bitmap.getHeight());
+        if (scale >= 1) return bitmap;
+        return Bitmap.createScaledBitmap(bitmap, Math.max(1, Math.round(bitmap.getWidth() * scale)),
+                Math.max(1, Math.round(bitmap.getHeight() * scale)), true);
     }
 
     public static Bitmap drawableToBitmap(Drawable drawable) {
@@ -266,28 +227,17 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
     @Override
     public void onLoad() {
         Map<BareJid, String> hashes = AvatarRepository.getHashesMapFromRealm();
-        Map<String, Bitmap> bitmaps = new HashMap<>();
         Map<BareJid, String> XEPHashes = AvatarRepository.getPepHashesMapFromRealm();
 
-        for (String hash : new HashSet<>(hashes.values()))
-            if (!hash.equals(EMPTY_HASH)) {
-                Bitmap bitmap = makeBitmap(AvatarStorage.getInstance().read(hash));
-                bitmaps.put(hash, bitmap == null ? EMPTY_BITMAP : bitmap);
-            }
-        for (String hash : new HashSet<>(XEPHashes.values()))
-            if (!hash.equals(EMPTY_HASH)) {
-                Bitmap bitmap = makeXEPBitmap(AvatarStorage.getInstance().read(hash));
-                bitmaps.put(hash, bitmap == null ? EMPTY_BITMAP : bitmap);
-            }
-        Application.getInstance().runOnUiThread(() ->
-                onLoaded(XEPHashes, hashes, bitmaps)
-        );
+        application.runOnUiThread(() -> {
+            this.XEPHashes.putAll(XEPHashes);
+            this.hashes.putAll(hashes);
+            refreshContacts();
+        });
     }
 
-    private void onLoaded(Map<BareJid, String> XEPHashes, Map<BareJid, String> hashes, Map<String, Bitmap> bitmaps) {
-        this.XEPHashes.putAll(XEPHashes);
-        this.hashes.putAll(hashes);
-        this.bitmaps.putAll(bitmaps);
+    private void refreshContacts() {
+        refreshScheduled = false;
         for (OnContactChangedListener onContactChangedListener :
                 Application.getInstance().getUIListeners(OnContactChangedListener.class)) {
             onContactChangedListener.onContactsChanged(Collections.emptyList());
@@ -301,15 +251,11 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
      */
     private void setHash(final BareJid jid, final String hash) {
         hashes.put(jid, hash == null ? EMPTY_HASH : hash);
-        contactListDrawables.remove(jid);
-        contactListDefaultDrawables.remove(jid);
         AvatarRepository.saveHashToRealm(jid, hash);
     }
 
     private void setXEPHash(final Jid jid, final String hash) {
         XEPHashes.put(jid.asBareJid(), hash == null ? EMPTY_HASH : hash);
-        contactListDrawables.remove(jid);
-        contactListDefaultDrawables.remove(jid);
         AvatarRepository.savePepHashToRealm(jid, hash);
     }
 
@@ -319,34 +265,78 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
      * @return avatar's value. <code>null</code> can be returned if user has no
      * avatar or avatar doesn't exists.
      */
+    private String currentHash(Jid jid) {
+        String hash = getXEPHash(jid.asBareJid());
+        return hash == null || hash.isEmpty() ? getHash(jid) : hash;
+    }
+
     private Bitmap getBitmap(Jid jid) {
-        String xepHash = getXEPHash(jid);
-        String hash = getHash(jid);
-        Bitmap bitmap;
+        return lookup(currentHash(jid), null);
+    }
 
-        if (xepHash == null || xepHash.equals(EMPTY_HASH)) {
-            if (hash == null || hash.equals(EMPTY_HASH)) {
-                return null;
-            } else bitmap = bitmaps.get(hash);
-        } else bitmap = bitmaps.get(xepHash);
+    // Only the bound view owns the placeholder. Recycled rows cannot receive an old image.
+    private synchronized Drawable placeholder(String hash, Drawable fallback) {
+        if (!pending.containsKey(hash)) return fallback;
+        LayerDrawable layer = new LayerDrawable(new Drawable[]{fallback});
+        layer.setId(0, android.R.id.icon);
+        List<WeakReference<LayerDrawable>> list = targets.get(hash);
+        if (list == null) {
+            list = new ArrayList<>();
+            targets.put(hash, list);
+        }
+        list.add(new WeakReference<>(layer));
+        return layer;
+    }
 
-        if (bitmap == EMPTY_BITMAP) {
-            return null;
-        } else {
-            return bitmap;
+    private void updateTargets(String hash, Bitmap image) {
+        List<WeakReference<LayerDrawable>> list = targets.remove(hash);
+        if (list == null || image == null) return;
+        for (WeakReference<LayerDrawable> reference : list) {
+            LayerDrawable layer = reference.get();
+            if (layer == null) continue;
+            Drawable result = new BitmapDrawable(application.getResources(), image);
+            Drawable.Callback callback = layer.getCallback();
+            if (callback instanceof ImageView && ((ImageView) callback).getDrawable() == layer) {
+                ((ImageView) callback).setImageDrawable(result);
+            } else {
+                layer.setDrawableByLayerId(android.R.id.icon, result);
+                layer.invalidateSelf();
+            }
         }
     }
 
-    private Bitmap getBitmapByHash(String hash) {
-        Bitmap bitmap = EMPTY_BITMAP;
-
-        if (!hash.equals(EMPTY_HASH))
-            bitmap = bitmaps.get(hash);
-
-        if (bitmap == EMPTY_BITMAP) {
+    // One disk read per hash. A trim invalidates queued reads without recycling visible images.
+    private synchronized Bitmap lookup(String hash, Runnable missing) {
+        if (hash == null || hash.isEmpty()) return null;
+        Bitmap cached = bitmaps.get(hash);
+        if (cached != null) return cached == EMPTY_BITMAP ? null : cached;
+        if (pending.containsKey(hash)) {
+            if (missing != null) pending.get(hash).missing = missing;
             return null;
-        } else {
-            return bitmap;
+        }
+        Load load = new Load();
+        load.missing = missing;
+        pending.put(hash, load);
+        application.runInBackgroundUserRequest(() -> {
+            synchronized (this) {
+                if (pending.get(hash) != load) return;
+            }
+            Bitmap image = makeBitmap(AvatarStorage.getInstance().read(hash));
+            application.runOnUiThread(() -> finishLoad(hash, image, load));
+        });
+        return null;
+    }
+
+    private synchronized void finishLoad(String hash, Bitmap image, Load load) {
+        if (pending.get(hash) != load) return;
+        pending.remove(hash);
+        Runnable missing = load.missing;
+        bitmaps.put(hash, image == null ? EMPTY_BITMAP : image);
+        updateTargets(hash, image);
+        if (image == null && missing != null) application.runInBackgroundUserRequest(missing);
+        if (image != null && !refreshScheduled) {
+            refreshScheduled = true;
+            application.runOnUiThreadDelay(50, this::refreshContacts);
         }
     }
 
@@ -371,24 +361,28 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
     /**
      * Sets avatar's value.
      */
-    private void setValue(final String hash, final byte[] value, String type) {
-        if (hash == null) {
-            return;
-        }
-        Bitmap bitmap;
-        if (type.equals("vcard")) {
-            bitmap = makeBitmap(value);
-        } else {
-            bitmap = makeXEPBitmap(value);
-        }
-        bitmaps.put(hash, bitmap == null ? EMPTY_BITMAP : bitmap);
-        application.runInBackground(() -> AvatarStorage.getInstance().write(hash, value));
+    private void setValue(final String hash, final byte[] value) {
+        if (hash == null || hash.isEmpty() || value == null) return;
+        application.runInBackground(() -> {
+            AvatarStorage.getInstance().write(hash, value);
+            application.runOnUiThread(() -> {
+                synchronized (this) {
+                    bitmaps.remove(hash);
+                    if (pending.containsKey(hash)) {
+                        pending.remove(hash);
+                        lookup(hash, null);
+                    }
+                }
+                refreshContacts();
+            });
+        });
     }
 
     @Override
-    public void onLowMemory() {
-        contactListDrawables.clear();
-        contactListDefaultDrawables.clear();
+    public synchronized void onLowMemory() {
+        pending.clear();
+        bitmaps.evictAll();
+        targets.clear();
     }
 
     /**
@@ -400,28 +394,16 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
      * </ul>
      */
     public Drawable getMainAccountAvatar() {
-        if (AccountManager.INSTANCE.getFirstAccount() == null || (bitmaps.isEmpty()
-                || !hashes.containsKey(AccountManager.INSTANCE.getFirstAccount().getBareJid().asBareJid())
-                || !XEPHashes.containsKey(AccountManager.INSTANCE.getFirstAccount().getBareJid().asBareJid()))) {
-            if (SettingsManager.getMainAvatarHash().equals("0")) {
-                AccountJid account = AccountManager.INSTANCE.getFirstAccount();
-                if (account == null) return null;
-                return getDefaultAccountAvatar(account);
-            }
-            else {
-                Bitmap value = makeBitmap(AvatarStorage.getInstance().read(SettingsManager.getMainAvatarHash()));
-                return new BitmapDrawable(application.getResources(), value);
-            }
-        } else {
-            AccountJid account = AccountManager.INSTANCE.getFirstAccount();
-            if (account == null) return null;
-            Bitmap value = getBitmap(account.getFullJid().asBareJid());
-            if (value != null) {
-                return new BitmapDrawable(application.getResources(), value);
-            } else {
-                return getDefaultAccountAvatar(account);
-            }
+        AccountJid account = AccountManager.INSTANCE.getFirstAccount();
+        if (account == null) return null;
+        BareJid jid = account.getBareJid().asBareJid();
+        if (getHash(jid) == null && getXEPHash(jid) == null) {
+            String hash = SettingsManager.getMainAvatarHash();
+            Bitmap image = "0".equals(hash) ? null : lookup(hash, null);
+            if (image != null) return new BitmapDrawable(application.getResources(), image);
+            return placeholder(hash, getDefaultAccountAvatar(account));
         }
+        return getAccountAvatar(account);
     }
 
     public Drawable getAccountAvatar(AccountJid account) {
@@ -429,7 +411,7 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
         if (value != null) {
             return new BitmapDrawable(application.getResources(), value);
         } else {
-            return getDefaultAccountAvatar(account);
+            return placeholder(currentHash(account.getFullJid()), getDefaultAccountAvatar(account));
         }
     }
 
@@ -446,7 +428,7 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
         if (value != null) {
             return new BitmapDrawable(application.getResources(), value);
         } else {
-            return getDefaultAccountAvatarForSync(account, color);
+            return placeholder(currentHash(account.getFullJid()), getDefaultAccountAvatarForSync(account, color));
         }
     }
 
@@ -463,97 +445,34 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
         return generateDefaultAvatar(name, color);
     }
 
-    /**
-     * Gets and caches drawable with avatar for regular user.
-     * Or generate and caches text-based avatar.
-     */
     public Drawable getUserAvatarForContactList(ContactJid user, String name) {
-        Drawable drawable = contactListDrawables.get(user.getJid());
-        if (drawable == null) {
-            drawable = getUserAvatar(user);
-            if (drawable != null) {
-                contactListDrawables.put(user.getJid(), drawable);
-                contactListDefaultDrawables.remove(user.getJid());
-                return drawable;
-            } else {
-                return getDefaultAvatar(user, name);
-            }
-        }
-        return drawable;
+        Drawable avatar = getUserAvatar(user);
+        return avatar != null ? avatar : placeholder(currentHash(user.getJid()),
+                generateDefaultAvatar(user.getBareJid().toString(), name));
     }
 
     public Drawable getUserAvatarForVcard(ContactJid user) {
-        Drawable drawable = contactListDrawables.get(user.getJid());
-        if (drawable == null) {
-            drawable = getUserAvatar(user);
-            if (drawable != null) {
-                contactListDrawables.put(user.getJid(), drawable);
-                contactListDefaultDrawables.remove(user.getJid());
-                return drawable;
-            }
-        }
-        return drawable;
+        return getUserAvatar(user);
     }
 
-    /**
-     * Gets and caches drawable with room's avatar.
-     * Or generate and caches text-based avatar.
-     */
     public Drawable getRoomAvatarForContactList(ContactJid user) {
-        Drawable drawable = contactListDrawables.get(user.getJid());
-        if (drawable == null) {
-            drawable = getRoomAvatar(user);
-            if (drawable != null) {
-                contactListDrawables.put(user.getJid(), drawable);
-                contactListDefaultDrawables.remove(user.getJid());
-                return drawable;
-            } else {
-                return getDefaultRoomAvatar(user);
-            }
-        }
-        return drawable;
+        Drawable avatar = getUserAvatar(user);
+        return avatar != null ? avatar : placeholder(currentHash(user.getJid()),
+                generateDefaultRoomAvatar(user.getBareJid().toString()));
     }
 
     public Drawable getGroupMemberAvatar(GroupMemberRealmObject member, AccountJid account) {
-        String avatarHash = member.getAvatarHash();
-        Drawable drawable;
-        if (avatarHash != null) {
-            drawable = groupchatMemberDrawables.get(avatarHash);
-            if (drawable == null) {
-                drawable = getMemberAvatar(avatarHash);
-                if (drawable != null) {
-                    groupchatMemberDrawables.put(avatarHash, drawable);
-                    groupchatMemberDefaultDrawables.remove(member.getBestName());
-                } else {
-                    if (account != null) {
-                        AccountItem accountItem = AccountManager.INSTANCE.getAccount(account);
-                        checkIfMemberAvatarIsSavedLocallyAndLoad(member, accountItem);
-                    }
-                    drawable = getDefaultMemberAvatar(member);
-                }
-            }
-        } else {
-            drawable = getDefaultMemberAvatar(member);
-        }
-        return drawable;
-    }
-
-    private void checkIfMemberAvatarIsSavedLocallyAndLoad(GroupMemberRealmObject member, AccountItem accountItem) {
-        final String memberId = member.getMemberId();
-        final ContactJid groupJid = member.getGroupJid();
-        final String avatarHash = member.getAvatarHash();
-        Application.getInstance().runInBackgroundUserRequest(() -> {
-            byte[] avatarValue = AvatarStorage.getInstance().read(avatarHash);
-            if (avatarValue != null) {
-                Bitmap bitmap = makeBitmap(avatarValue);
-                bitmaps.put(avatarHash, bitmap == null ? EMPTY_BITMAP : bitmap);
-            } else {
-                if (accountItem != null) {
-                    UserAvatarManager.getInstanceFor(accountItem.getConnection())
-                            .requestAvatarOfGroupchatMember(memberId, groupJid, avatarHash);
-                }
-            }
+        String hash = member.getAvatarHash();
+        String id = member.getMemberId();
+        ContactJid group = member.getGroupJid();
+        Bitmap image = lookup(hash, account == null ? null : () -> {
+            AccountItem item = AccountManager.INSTANCE.getAccount(account);
+            if (item != null && item.getConnection() != null)
+                UserAvatarManager.getInstanceFor(item.getConnection())
+                        .requestAvatarOfGroupchatMember(id, group, hash);
         });
+        return image == null ? placeholder(hash, generateDefaultRoomAvatar(member.getBestName()))
+                : new BitmapDrawable(application.getResources(), image);
     }
 
     /**
@@ -587,58 +506,6 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
             return new BitmapDrawable(application.getResources(), value);
         }
         return null;
-    }
-
-    /**
-     * Gets avatar drawable for room from bitmap.
-     */
-    private Drawable getRoomAvatar(ContactJid user) {
-        Bitmap value = getBitmap(user.getJid());
-        if (value != null) {
-            return new BitmapDrawable(application.getResources(), value);
-        }
-        return null;
-    }
-
-    private Drawable getMemberAvatar(String avatarHash) {
-        Bitmap value = getBitmapByHash(avatarHash);
-        if (value != null) {
-            return new BitmapDrawable(application.getResources(), value);
-        }
-        return null;
-    }
-
-    /**
-     * Gets and caches text-base avatar for regular user from cached drawables.
-     */
-    private Drawable getDefaultAvatar(ContactJid user, String name) {
-        Drawable drawable = contactListDefaultDrawables.get(user.getJid());
-        if (drawable == null) {
-            drawable = generateDefaultAvatar(user.getBareJid().toString(), name);
-            contactListDefaultDrawables.put(user.getJid(), drawable);
-        }
-        return drawable;
-    }
-
-    /**
-     * Gets and caches text-base avatar for room from cached drawables.
-     */
-    private Drawable getDefaultRoomAvatar(ContactJid user) {
-        Drawable drawable = contactListDefaultDrawables.get(user.getJid());
-        if (drawable == null) {
-            drawable = generateDefaultRoomAvatar(user.getBareJid().toString());
-            contactListDefaultDrawables.put(user.getJid(), drawable);
-        }
-        return drawable;
-    }
-
-    private Drawable getDefaultMemberAvatar(GroupMemberRealmObject member) {
-        Drawable drawable = groupchatMemberDefaultDrawables.get(member.getBestName());
-        if (drawable == null) {
-            drawable = generateDefaultRoomAvatar(member.getBestName());
-            groupchatMemberDefaultDrawables.put(member.getBestName(), drawable);
-        }
-        return drawable;
     }
 
     /**
@@ -682,7 +549,7 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
         if (value != null) {
             return new BitmapDrawable(application.getResources(), value);
         } else {
-            return generateDefaultAvatar(nick, nick);
+            return placeholder(currentHash(user.getJid()), generateDefaultAvatar(nick, nick));
         }
     }
 
@@ -692,11 +559,11 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
     public void onAvatarReceived(Jid jid, String hash, byte[] value, String type) {
         if (hash != null) {
             if (type.equals("vcard")) {
-                setValue(hash, value, type);
+                setValue(hash, value);
                 setHash(jid.asBareJid(), hash);
             } else {
                 //XEP-0084-avi
-                setValue(hash, value, type);
+                setValue(hash, value);
                 setXEPHash(jid, hash);
             }
             AccountJid account = AccountManager.INSTANCE.getFirstAccount();
@@ -707,7 +574,7 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
 
     public void onGroupchatMemberAvatarReceived(String hash, byte[] value) {
         if (hash != null) {
-            setValue(hash, value, "group");
+            setValue(hash, value);
         }
     }
 
@@ -742,35 +609,20 @@ public class AvatarManager implements OnLoadListener, OnLowMemoryListener, OnPac
             return;
         }
         final String hash = vCardUpdate.getPhotoHash();
-        if (bitmaps.containsKey(hash)) {
-            setHash(user.getJid().asBareJid(), hash);
-            return;
-        }
-        Application.getInstance().runInBackground(() -> loadBitmap(account, user.getJid(), hash));
-    }
-
-    /**
-     * Read bitmap in background.
-     */
-    private void loadBitmap(final AccountJid account, final Jid jid, final String hash) {
-        final byte[] value = AvatarStorage.getInstance().read(hash);
-        final Bitmap bitmap = makeBitmap(value);
-        Application.getInstance().runOnUiThread(() -> onBitmapLoaded(account, jid, hash, value, bitmap));
-    }
-
-    /**
-     * Update data or request avatar on bitmap load.
-     */
-    private void onBitmapLoaded(AccountJid account, Jid jid,
-                                String hash, byte[] value, Bitmap bitmap) {
-        if (value == null) {
-            if (SettingsManager.connectionLoadVCard()) {
-                VCardManager.getInstance().request(account, jid);
-            }
-        } else {
-            bitmaps.put(hash, bitmap == null ? EMPTY_BITMAP : bitmap);
-            setHash(jid.asBareJid(), hash);
-        }
+        if (hash == null || hash.isEmpty()) return;
+        application.runInBackground(() -> {
+            boolean stored = AvatarStorage.getInstance().contains(hash);
+            application.runOnUiThread(() -> {
+                if (stored) {
+                    if (!hash.equals(getHash(user.getJid()))) {
+                        setHash(user.getJid().asBareJid(), hash);
+                        refreshContacts();
+                    }
+                } else if (SettingsManager.connectionLoadVCard()) {
+                    VCardManager.getInstance().request(account, user.getJid());
+                }
+            });
+        });
     }
 
     /**

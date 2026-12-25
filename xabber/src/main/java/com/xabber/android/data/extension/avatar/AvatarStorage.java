@@ -60,6 +60,10 @@ public class AvatarStorage implements OnLoadListener, OnClearListener {
         return new File(folder, hash);
     }
 
+    boolean contains(String hash) {
+        return getFile(hash).isFile();
+    }
+
     public byte[] read(String hash) {
         byte[] value;
         FileInputStream inputStream;

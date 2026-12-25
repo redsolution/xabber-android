@@ -16,7 +16,6 @@ class ChatListAdapter(
 ) : RecyclerView.Adapter<ChatViewHolder>(), View.OnClickListener, View.OnCreateContextMenuListener {
 
     lateinit var recyclerView: RecyclerView
-    private val holdersMap: HashMap<Int, ChatViewHolder> = HashMap()
 
     var isSavedMessagesSpecialText: Boolean = false
 
@@ -40,7 +39,6 @@ class ChatListAdapter(
 
     private fun deleteItemByPosition(position: Int) {
         list.removeAt(position)
-        holdersMap.remove(position)
         notifyItemRemoved(position)
     }
 
@@ -87,6 +85,11 @@ class ChatListAdapter(
         super.onAttachedToRecyclerView(recyclerView)
     }
 
+    override fun onViewRecycled(holder: ChatViewHolder) {
+        holder.recycle()
+        super.onViewRecycled(holder)
+    }
+
     override fun onBindViewHolder(holder: ChatViewHolder, position: Int) {
         holder.itemView.setOnClickListener(this)
         holder.itemView.setOnCreateContextMenuListener(this)
@@ -99,7 +102,6 @@ class ChatListAdapter(
             )
         )
 
-        holdersMap[position] = holder
     }
 
 }

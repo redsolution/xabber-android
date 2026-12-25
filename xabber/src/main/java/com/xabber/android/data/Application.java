@@ -374,6 +374,16 @@ public class Application extends android.app.Application {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL) {
+            for (OnLowMemoryListener listener : getManagers(OnLowMemoryListener.class)) {
+                listener.onLowMemory();
+            }
+        }
+    }
+
+    @Override
     public void onLowMemory() {
         LogManager.w(LOG_TAG, "Warning! Low memory!");
         for (OnLowMemoryListener listener : getManagers(OnLowMemoryListener.class)) {

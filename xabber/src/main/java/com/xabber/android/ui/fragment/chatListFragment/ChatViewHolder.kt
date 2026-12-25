@@ -30,6 +30,10 @@ class ChatViewHolder(
     private val accountColorIndicatorBackView: View = itemView.findViewById(R.id.accountColorIndicatorBack)
     private val accountColorIndicatorView: View = itemView.findViewById(R.id.accountColorIndicator)
 
+    fun recycle() {
+        avatarIV.setImageDrawable(null)
+    }
+
     fun bind(chatListItemData: ChatListItemData) {
         setupContactAvatar(chatListItemData)
         setupAccountColorIndicator(chatListItemData)
