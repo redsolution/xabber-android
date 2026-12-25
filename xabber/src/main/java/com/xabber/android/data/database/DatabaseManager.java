@@ -8,8 +8,6 @@ import com.xabber.android.data.OnClearListener;
 import com.xabber.android.data.OnCloseListener;
 import com.xabber.android.data.database.realmobjects.AccountRealmObject;
 import com.xabber.android.data.database.realmobjects.EmailRealmObject;
-import com.xabber.android.data.database.realmobjects.PatreonGoalRealmObject;
-import com.xabber.android.data.database.realmobjects.PatreonRealmObject;
 import com.xabber.android.data.database.realmobjects.SocialBindingRealmObject;
 import com.xabber.android.data.database.realmobjects.SyncStateRealmObject;
 import com.xabber.android.data.database.realmobjects.XMPPUserRealmObject;
@@ -86,8 +84,6 @@ public class DatabaseManager implements OnClearListener, OnCloseListener {
                             // Step 1: Rename existing classes to match new schema
                             if (schema.contains("AccountRealm")) schema.rename("AccountRealm", "AccountRealmObject");
                             if (schema.contains("EmailRealm")) schema.rename("EmailRealm", "EmailRealmObject");
-                            if (schema.contains("PatreonGoalRealm")) schema.rename("PatreonGoalRealm", "PatreonGoalRealmObject");
-                            if (schema.contains("PatreonRealm")) schema.rename("PatreonRealm", "PatreonRealmObject");
                             if (schema.contains("SyncStateRealm")) schema.rename("SyncStateRealm", "SyncStateRealmObject");
                             if (schema.contains("XMPPUserRealm")) schema.rename("XMPPUserRealm", "XMPPUserRealmObject");
                             if (schema.contains("XabberAccountRealm")) schema.rename("XabberAccountRealm", "XabberAccountRealmObject");
@@ -531,29 +527,6 @@ public class DatabaseManager implements OnClearListener, OnCloseListener {
                                 RealmObjectSchema emailSchema = schema.get("EmailRealmObject");
                                 if (!emailSchema.isRequired("verified")) emailSchema.setRequired("verified", true);
                                 if (!emailSchema.isRequired("primary")) emailSchema.setRequired("primary", true);
-                            }
-
-                            // PatreonGoalRealmObject
-                            if (!schema.contains("PatreonGoalRealmObject")) {
-                                schema.create("PatreonGoalRealmObject")
-                                        .addField("id", String.class, FieldAttribute.PRIMARY_KEY, FieldAttribute.REQUIRED)
-                                        .addField("title", String.class)
-                                        .addField("goal", int.class, FieldAttribute.REQUIRED);
-                            } else {
-                                RealmObjectSchema patreonGoalSchema = schema.get("PatreonGoalRealmObject");
-                                if (!patreonGoalSchema.isRequired("goal")) patreonGoalSchema.setRequired("goal", true);
-                            }
-
-                            // PatreonRealmObject
-                            if (!schema.contains("PatreonRealmObject")) {
-                                schema.create("PatreonRealmObject")
-                                        .addField("id", String.class, FieldAttribute.PRIMARY_KEY, FieldAttribute.REQUIRED)
-                                        .addField("string", String.class)
-                                        .addField("pledged", int.class, FieldAttribute.REQUIRED)
-                                        .addRealmListField("goals", schema.get("PatreonGoalRealmObject"));
-                            } else {
-                                RealmObjectSchema patreonSchema = schema.get("PatreonRealmObject");
-                                if (!patreonSchema.isRequired("pledged")) patreonSchema.setRequired("pledged", true);
                             }
 
                             // SyncStateRealmObject

@@ -53,7 +53,6 @@ import com.xabber.android.data.extension.ssn.SSNManager;
 import com.xabber.android.data.extension.sync.SyncManager;
 import com.xabber.android.data.extension.vcard.VCardManager;
 import com.xabber.android.data.extension.devices.DevicesManager;
-import com.xabber.android.data.http.PatreonManager;
 import com.xabber.android.data.log.LogManager;
 import com.xabber.android.data.message.MessageManager;
 import com.xabber.android.data.message.ReceiptManager;
@@ -363,7 +362,6 @@ public class Application extends android.app.Application {
         addManager(GroupMemberManager.INSTANCE);
         addManager(RetractManager.INSTANCE);
         addManager(DeliveryManager.getInstance());
-        addManager(PatreonManager.getInstance());
         addManager(GroupInviteManager.INSTANCE);
         addManager(SyncManager.INSTANCE);
     }

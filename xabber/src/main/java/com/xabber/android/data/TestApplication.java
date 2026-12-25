@@ -40,7 +40,6 @@ import com.xabber.android.data.extension.httpfileupload.HttpFileUploadManager;
 import com.xabber.android.data.extension.iqlast.LastActivityManager;
 import com.xabber.android.data.extension.ssn.SSNManager;
 import com.xabber.android.data.extension.vcard.VCardManager;
-import com.xabber.android.data.http.PatreonManager;
 import com.xabber.android.data.log.LogManager;
 import com.xabber.android.data.message.MessageManager;
 import com.xabber.android.data.message.ReceiptManager;
@@ -317,7 +316,6 @@ public class TestApplication extends android.app.Application {
         addManager(ConnectionManager.getInstance());
         addManager(AccountManager.INSTANCE);
         addManager(XabberAccountManager.getInstance());
-        addManager(PatreonManager.getInstance());
         addManager(MessageManager.getInstance());
         addManager(ChatManager.getInstance());
         addManager(VCardManager.getInstance());

@@ -809,14 +809,6 @@ public class SettingsManager implements OnInitializedListener, OnSharedPreferenc
         setInt(R.string.order_last_timestamp_key, lastOrderChange);
     }
 
-    public static int getLastPatreonLoadTimestamp() {
-        return getInteger(R.string.patreon_last_load_timestamp_key, 1);
-    }
-
-    public static void setLastPatreonLoadTimestamp(int timestamp) {
-        setInt(R.string.patreon_last_load_timestamp_key, timestamp);
-    }
-
     public static int getFirstAppRunTimestamp() {
         return getInteger(R.string.first_app_run_timestamp_key, 0);
     }

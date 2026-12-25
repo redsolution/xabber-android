@@ -29,7 +29,6 @@
     <string name="sync_all_key">sync_all_key</string>
     <string name="order_last_timestamp_key">order_last_timestamp_key</string>
 
-    <string name="patreon_last_load_timestamp_key">patreon_last_load_timestamp_key</string>
     <string name="first_app_run_timestamp_key">first_app_run_timestamp_key</string>
     <string name="enabled_push_nodes">enabled_push_nodes</string>
 

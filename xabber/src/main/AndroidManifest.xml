@@ -544,16 +544,6 @@
             android:screenOrientation="portrait" />
 
         <activity
-            android:name=".ui.activity.PatreonAppealActivity"
-            android:theme="@style/ThemeDark"
-            android:exported="false"
-            android:screenOrientation="portrait">
-            <meta-data
-                android:name="android.support.PARENT_ACTIVITY"
-                android:value="com.xabber.android.ui.activity.MainActivity" />
-        </activity>
-
-        <activity
             android:name=".ui.activity.DeepLinkActivity"
             android:exported="true"
             android:screenOrientation="portrait">
