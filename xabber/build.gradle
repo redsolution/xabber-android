@@ -117,7 +117,7 @@ android {
 }
 
 if (getGradle().getStartParameter().getTaskRequests().toString().contains("Store")) {
-//    apply plugin: 'com.google.gms.google-services'
+    apply plugin: 'com.google.gms.google-services'
     apply plugin: 'com.google.firebase.crashlytics'
     firebaseCrashlytics {
         nativeSymbolUploadEnabled true
