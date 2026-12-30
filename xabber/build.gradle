@@ -10,9 +10,9 @@ android {
 
     defaultConfig {
         minSdkVersion 16
-        targetSdkVersion 35
-        versionCode 1091
-        versionName '3.0.3(1091)'
+        targetSdkVersion 36
+        versionCode 1095
+        versionName '3.0.3(1095)'
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -82,7 +82,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            ndk {
+                abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
+            }
+        }
         release {
+            // The bundled Realm and Opus x86_64 binaries require 4 KiB pages.
+            ndk {
+                abiFilters 'arm64-v8a', 'armeabi-v7a'
+            }
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
@@ -94,12 +103,10 @@ android {
         javaMaxHeapSize "2g"
     }
 
-    splits {
-        abi {
-            enable true
-            reset()
-            include 'armeabi', 'armeabi-v7a', 'arm64-v8a', 'mips', 'x86', 'x86_64'
-            universalApk true
+    // AGP 4.2 cannot guarantee 16 KiB ZIP alignment for uncompressed libraries.
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
         }
     }
 
@@ -119,9 +126,6 @@ android {
 if (getGradle().getStartParameter().getTaskRequests().toString().contains("Store")) {
     apply plugin: 'com.google.gms.google-services'
     apply plugin: 'com.google.firebase.crashlytics'
-    firebaseCrashlytics {
-        nativeSymbolUploadEnabled true
-    }
 }
 
 ext {
@@ -148,7 +152,6 @@ dependencies {
     storeImplementation "com.google.firebase:firebase-messaging:21.1.0"
     storeImplementation 'com.google.firebase:firebase-crashlytics:17.4.1'
     storeImplementation 'com.google.firebase:firebase-analytics:18.0.3'
-    storeImplementation 'com.google.firebase:firebase-crashlytics-ndk:17.4.1'
 
     // Opus codec
     implementation 'top.oply.opuslib:opuslib:1.0.2'
